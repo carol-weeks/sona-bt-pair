@@ -3,7 +3,8 @@
 # Starts the accessible pairing helper if needed, turns Bluetooth on,
 # and makes this computer visible to other devices for 3 minutes.
 HELPER="@helper@"
-if ! pgrep -u "$(id -u)" -f "sona-bt-pair-wrapped" >/dev/null; then
+# Only the background helper, not an open window (which has --window).
+if ! pgrep -u "$(id -u)" -f 'sona-bt-pair(-wrapped|\.py)?$' >/dev/null; then
   setsid -f "$HELPER" >/dev/null 2>&1
   sleep 2
 fi

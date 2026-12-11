@@ -7,8 +7,13 @@ ordinary GTK window with Yes and No buttons, which screen readers can read.
 Nothing is paired unless the person chooses Yes. Devices that were accepted
 are marked as trusted, so they can reconnect by themselves later.
 
+It also has a window (sona-bt-pair --window) with two sections:
+"Pair a new device", and "Your phone on this computer", which shows the
+phone screen here and lets this keyboard control the phone (phone_link.py).
+
 Test mode (no Bluetooth involved):  sona-bt-pair --test-dialog
 """
+import os
 import subprocess
 import sys
 
@@ -16,6 +21,13 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for _lib in (os.path.join(HERE, "..", "lib", "sona-bt-pair"), HERE):
+    if os.path.exists(os.path.join(_lib, "phone_link.py")):
+        sys.path.insert(0, _lib)
+        break
+import phone_link  # noqa: E402
 
 AGENT_PATH = "/org/sona/btpair"
 CAPABILITY = "KeyboardDisplay"
@@ -374,6 +386,252 @@ class Agent:
             inv.return_dbus_error("org.bluez.Error.NotSupported", method)
 
 
+AGENT_PATTERN = r"sona-bt-pair(-wrapped|\.py)?$"
+
+
+def ensure_agent():
+    """Start the background pairing helper if it is not running."""
+    if os.environ.get("SONA_BT_TEST"):
+        return
+    uid = str(os.getuid())
+    if subprocess.run(["pgrep", "-u", uid, "-f", AGENT_PATTERN],
+                      stdout=subprocess.DEVNULL).returncode == 0:
+        return
+    wrapper = os.path.join(HERE, "sona-bt-pair")
+    if os.path.exists(wrapper) and os.path.realpath(wrapper) != \
+            os.path.realpath(__file__):
+        cmd = [wrapper]
+    else:
+        cmd = [sys.executable, os.path.realpath(__file__)]
+    subprocess.Popen(["setsid", "-f"] + cmd, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+PHONE_HELP = """How to use your phone on this computer
+
+Phone keyboard: control your phone from this keyboard
+1. Choose "Start phone keyboard".
+2. On your phone, open Settings, then Bluetooth. Under Other Devices, choose "Sona Keyboard".
+3. You will hear a code. If your phone shows the same code, press Enter here to say yes, and allow it on your phone too.
+4. Move to the "Phone keyboard" button and press keys. They go to your phone.
+After the first time, the phone connects by itself when you start the phone keyboard.
+
+Keys in the phone keyboard area:
+Everything you type goes to the phone. Alt is the phone's Option key. The Windows key is its Command key. VoiceOver keys are Control plus Alt. Escape goes back.
+F1: hear this list of keys.
+F2: previous item. F3: next item.
+F4: activate, like a double tap.
+F5: Home screen. F6: app switcher.
+F7: read from the top. F8: read from here.
+F9: volume down. F10: volume up. F11: play or pause.
+F12: leave the phone keyboard area.
+
+Phone screen and sound
+1. Choose "Start phone screen and sound". Your phone and this computer must be on the same Wi-Fi.
+2. On your iPhone, open Control Center, choose Screen Mirroring, then choose "Sona Computer".
+3. The phone screen shows in a window here, and the phone sound, including VoiceOver, plays through this computer.
+To stop, choose "Stop phone screen and sound", or stop Screen Mirroring on the phone.
+"""
+
+
+class MainWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Sona Bluetooth Pairing")
+        self.set_default_size(560, 480)
+        self.set_border_width(12)
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.keyboard = phone_link.PhoneKeyboard(self.bus, self.status)
+        self.mirror = phone_link.ScreenMirror(self.status)
+        self.connect("destroy", self.on_destroy)
+        self.connect("key-press-event", self.on_key, True)
+        self.connect("key-release-event", self.on_key, False)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(outer)
+
+        # ----- Section 1: pairing -----
+        pair_frame = Gtk.Frame(label="Pair a new device")
+        pair_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        pair_box.set_border_width(8)
+        pair_frame.add(pair_box)
+        self.pair_button = Gtk.Button.new_with_mnemonic("Get _ready to pair")
+        self.pair_button.get_accessible().set_description(
+            "Turns Bluetooth on and makes this computer visible for 3 minutes")
+        self.pair_button.connect("clicked", self.on_pair)
+        pair_box.pack_start(self.pair_button, False, False, 0)
+        outer.pack_start(pair_frame, False, False, 0)
+
+        # ----- Section 2: phone on computer -----
+        phone_frame = Gtk.Frame(label="Your phone on this computer")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_border_width(8)
+        phone_frame.add(box)
+        self.screen_button = Gtk.Button.new_with_mnemonic(
+            "Start phone _screen and sound")
+        self.screen_button.get_accessible().set_description(
+            "Lets your iPhone show its screen and play its sound on this "
+            "computer, with Screen Mirroring")
+        self.screen_button.connect("clicked", self.on_screen)
+        self.kbd_button = Gtk.Button.new_with_mnemonic("Start phone _keyboard")
+        self.kbd_button.get_accessible().set_description(
+            "Makes this computer a Bluetooth keyboard for your phone")
+        self.kbd_button.connect("clicked", self.on_keyboard)
+        self.area = Gtk.Button(
+            label="Phone keyboard. Keys you press here go to your phone. "
+                  "F1 for help, F12 to leave.")
+        self.area.get_accessible().set_name(
+            "Phone keyboard. Keys you press here go to your phone. "
+            "F1 for help, F12 to leave.")
+        self.area.set_sensitive(False)
+        self.area.connect("focus-out-event", lambda *_: self.keyboard.release_all())
+        help_button = Gtk.Button.new_with_mnemonic("_How to use this")
+        help_button.connect("clicked", self.on_help)
+        self.status_label = Gtk.Label(xalign=0)
+        self.status_label.set_line_wrap(True)
+        self.status_label.set_selectable(True)
+        for w in (self.screen_button, self.kbd_button, self.area, help_button,
+                  self.status_label):
+            box.pack_start(w, False, False, 0)
+        outer.pack_start(phone_frame, True, True, 0)
+
+        close = Gtk.Button.new_with_mnemonic("_Close")
+        close.connect("clicked", lambda *_: self.destroy())
+        outer.pack_end(close, False, False, 0)
+
+        self.status("Phone screen and phone keyboard are off.", False)
+        self.show_all()
+        self.pair_button.grab_focus()
+
+    # ---------- helpers ----------
+    def status(self, text, speak):
+        self.status_label.set_text(text)
+        if speak:
+            say(text)
+
+    # ---------- buttons ----------
+    def on_pair(self, _btn):
+        now = os.path.join(HERE, "sona-bt-pair-now")
+        if os.path.exists(now):
+            subprocess.Popen([now], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        else:
+            say("The pair now command is missing.")
+
+    def on_screen(self, _btn):
+        if self.mirror.running:
+            self.mirror.stop()
+            self.screen_button.set_label("Start phone _screen and sound")
+            return
+        err = self.mirror.start()
+        if err:
+            self.status(err, True)
+            return
+        self.screen_button.set_label("Stop phone _screen and sound")
+        self.status("Phone screen and sound are on. On your iPhone, open "
+                    "Control Center, choose Screen Mirroring, then Sona "
+                    "Computer.", True)
+
+    def on_keyboard(self, _btn):
+        if self.keyboard.running:
+            self.keyboard.stop()
+            self.kbd_button.set_label("Start phone _keyboard")
+            self.area.set_sensitive(False)
+            self.status("Phone keyboard is off.", True)
+            return
+        self.kbd_button.set_sensitive(False)
+
+        def started(err):
+            self.kbd_button.set_sensitive(True)
+            if err:
+                self.status(err, True)
+                return
+            self.kbd_button.set_label("Stop phone _keyboard")
+            self.area.set_sensitive(True)
+            self.status("Phone keyboard is on. If this is the first time, "
+                        "open Bluetooth settings on your phone and choose "
+                        "Sona Keyboard. Otherwise wait for the phone to "
+                        "connect.", True)
+
+        self.keyboard.start(started)
+
+    def on_help(self, _btn):
+        d = Gtk.Dialog(title="How to use your phone on this computer",
+                       transient_for=self, modal=True)
+        d.set_default_size(520, 520)
+        d.add_button("_Close", Gtk.ResponseType.CLOSE)
+        view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD)
+        view.set_cursor_visible(True)
+        view.get_buffer().set_text(PHONE_HELP)
+        view.get_accessible().set_name("Help")
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(view)
+        d.get_content_area().pack_start(scroll, True, True, 0)
+        d.show_all()
+        view.grab_focus()
+        d.run()
+        d.destroy()
+
+    # ---------- the phone keyboard area ----------
+    def on_key(self, _win, event, down):
+        if self.get_focus() is not self.area or not self.keyboard.running:
+            return False
+        name = Gdk.keyval_name(event.keyval) or ""
+        code = event.hardware_keycode - 8   # X key code -> Linux key code
+        if name == "F12":
+            if down:
+                self.keyboard.release_all()
+                self.kbd_button.grab_focus()
+            return True
+        if name == "F1":
+            if down:
+                say(phone_link.HELP_TEXT)
+            return True
+        if name in phone_link.SHORTCUTS:
+            if down:
+                if self.keyboard.shortcut(name):
+                    say(phone_link.SHORTCUTS[name][0])
+                else:
+                    say("The phone is not connected yet.")
+            return True
+        if not self.keyboard.connected:
+            if down and not event.is_modifier:
+                say("The phone is not connected yet.")
+            return True
+        if down:
+            self.keyboard.key_down(code)
+        else:
+            self.keyboard.key_up(code)
+        return True
+
+    def on_destroy(self, _win):
+        self.keyboard.stop()
+        self.mirror.stop()
+        Gtk.main_quit()
+
+
+def run_window():
+    ensure_agent()
+    MainWindow()
+    Gtk.main()
+
+
+def test_keyboard(seconds):
+    """Register the phone keyboard with BlueZ for a few seconds, then stop."""
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    kb = phone_link.PhoneKeyboard(bus, lambda t, _s: print("STATUS", t))
+    loop = GLib.MainLoop()
+    kb.start(lambda err: print("START", err or "ok", flush=True))
+
+    def finish():
+        kb.stop()
+        print("STOPPED", flush=True)
+        loop.quit()
+        return False
+
+    GLib.timeout_add_seconds(seconds, finish)
+    loop.run()
+
+
 def test_dialog():
     """Show the question window once, without Bluetooth, and print the answer."""
     a = Asker()
@@ -392,6 +650,12 @@ def test_dialog():
 def main():
     if "--test-dialog" in sys.argv:
         test_dialog()
+        return
+    if "--window" in sys.argv:
+        run_window()
+        return
+    if "--test-keyboard" in sys.argv:
+        test_keyboard(5)
         return
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     agent = Agent(bus)
