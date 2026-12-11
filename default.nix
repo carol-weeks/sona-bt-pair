@@ -2,7 +2,7 @@
 let py = pkgs.python3.withPackages (p: [ p.pygobject3 ]);
 in pkgs.stdenv.mkDerivation {
   pname = "sona-bt-pair";
-  version = "1.1";
+  version = "1.2";
   src = pkgs.lib.cleanSource ./.;
   nativeBuildInputs = [ pkgs.wrapGAppsHook3 pkgs.gobject-introspection ];
   buildInputs = [ pkgs.gtk3 py ];
@@ -17,8 +17,8 @@ in pkgs.stdenv.mkDerivation {
       --replace-fail "@helper@" "$out/bin/sona-bt-pair"
   '';
   preFixup = ''
-    # speech, the pairing tools, and UxPlay for the phone screen.
-    gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.speechd pkgs.procps pkgs.util-linux pkgs.uxplay ]})
+    # speech, the pairing tools, UxPlay (iPhone screen) and scrcpy + adb (Android).
+    gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.speechd pkgs.procps pkgs.util-linux pkgs.uxplay pkgs.scrcpy pkgs.android-tools ]})
     # pair-now uses the system tools first, with these as a fallback.
     sed -i "2i export PATH=\"\$PATH:${pkgs.lib.makeBinPath [ pkgs.procps pkgs.util-linux pkgs.bluez pkgs.speechd pkgs.gnused pkgs.coreutils ]}\"" $out/bin/sona-bt-pair-now
   '';
