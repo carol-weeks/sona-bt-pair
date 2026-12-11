@@ -18,14 +18,64 @@ notifications, so pairing fails. Sona Bluetooth Pairing fixes that.
   by itself later.
 - For headphones that need a code, it offers 0000. Press Enter to use it.
 
-## The "Bluetooth Pairing" desktop icon
+## The window
 
-The icon runs `sona-bt-pair-now`. It:
+The "Bluetooth Pairing" desktop icon opens the window
+(`sona-bt-pair --window`). It has two sections.
+
+### Pair a new device
+
+The "Get ready to pair" button runs `sona-bt-pair-now`. It:
 
 - turns Bluetooth on,
 - starts the pairing helper if it is not running,
 - makes the computer visible to other devices for 3 minutes,
 - and says aloud that it is ready.
+
+### Your phone on this computer
+
+See your phone screen here, hear your phone through this computer, and
+control the phone with this computer's keyboard.
+
+- **Start phone keyboard.** This computer becomes a Bluetooth keyboard
+  called "Sona Keyboard". On the phone, open Settings, then Bluetooth,
+  and choose Sona Keyboard. Then go to the "Phone keyboard" button and
+  type. Every key goes to the phone. With VoiceOver (iPhone) or TalkBack
+  (Android) you can do almost everything this way. No system change is
+  needed for this part.
+- **Start phone screen and sound.** This computer becomes an AirPlay
+  receiver called "Sona Computer", using UxPlay. On an iPhone, open
+  Control Center, choose Screen Mirroring, then Sona Computer. The phone
+  screen shows in a window, and the phone sound, including VoiceOver,
+  plays here. The phone and the computer must be on the same Wi-Fi.
+
+Keys in the phone keyboard area:
+
+- Alt is the phone's Option key. The Windows key is its Command key.
+- VoiceOver keys are Control plus Alt. Escape goes back.
+- F1: hear the list of keys.
+- F2: previous item. F3: next item. F4: activate, like a double tap.
+- F5: Home screen. F6: app switcher.
+- F7: read from the top. F8: read from here.
+- F9: volume down. F10: volume up. F11: play or pause.
+- F12: leave the phone keyboard area.
+
+The F keys are there because the desktop uses some real VoiceOver key
+combinations (Control+Alt+arrows switch workspaces).
+
+The screen reader cannot read the phone screen picture; it is a video.
+VoiceOver speaks through the computer instead.
+
+#### System settings for the phone screen (NixOS)
+
+Phones find the AirPlay receiver with Avahi, and its network ports must
+be open:
+
+    services.avahi.enable = true;
+    services.avahi.publish.enable = true;
+    services.avahi.publish.userServices = true;
+    networking.firewall.allowedTCPPorts = [ 7000 7001 7100 ];
+    networking.firewall.allowedUDPPorts = [ 5353 6000 6001 7011 ];
 
 ## Build and run
 
@@ -34,6 +84,7 @@ You need Nix.
     nix-build
     ./result/bin/sona-bt-pair        # the pairing helper; keep it running
     ./result/bin/sona-bt-pair-now    # get ready to pair for 3 minutes
+    ./result/bin/sona-bt-pair --window   # the window with both sections
 
 To start the helper at login, add a file like this to
 `~/.config/autostart/sona-bt-pair.desktop`:
