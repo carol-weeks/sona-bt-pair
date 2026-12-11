@@ -10,6 +10,10 @@ Two parts:
   almost everything on the phone. It talks to BlueZ over D-Bus only, so no
   system change and no root is needed.
 
+* AndroidMirror runs scrcpy for Android phones: the screen in a window,
+  the phone sound here (Android 11 and newer), and full control with this
+  keyboard. It connects by USB cable or Wi-Fi (adb, USB debugging).
+
 * ScreenMirror runs UxPlay, an AirPlay receiver. On an iPhone, Screen
   Mirroring then shows the phone screen in a window here and plays the
   phone sound (including VoiceOver speech) through this computer.
@@ -93,38 +97,71 @@ def _build_keymap():
 EVDEV_TO_HID = _build_keymap()
 
 # HID usages used by the shortcut keys
-H_LEFT, H_RIGHT, H_SPACE, H_A, H_B, H_H = 0x50, 0x4F, 0x2C, 0x04, 0x05, 0x0B
+H_LEFT, H_RIGHT, H_SPACE, H_ENTER = 0x50, 0x4F, 0x2C, 0x28
+H_A, H_B, H_H, H_R, H_BACKSPACE = 0x04, 0x05, 0x0B, 0x15, 0x2A
+TB = L_ALT  # TalkBack key in TalkBack's default keymap
+
+PHONES = ("iphone", "android")
 
 # F keys in the Phone keyboard area run these phone commands instead of
 # being sent as F keys. The desktop and the screen reader take some of the
-# real VoiceOver key combinations (Control+Alt+arrows switch workspaces),
-# so these always work.
+# real screen reader key combinations (Control+Alt+arrows switch
+# workspaces), so these always work. The same F key does the same job on
+# both kinds of phone.
 #   key name -> (spoken name, list of (modifiers, key) taps, consumer usage)
-SHORTCUTS = {
-    "F2": ("Previous item", [(VO, H_LEFT)], None),
-    "F3": ("Next item", [(VO, H_RIGHT)], None),
-    "F4": ("Activate, like a double tap", [(VO, H_SPACE)], None),
-    "F5": ("Home screen", [(VO, H_H)], None),
-    "F6": ("App switcher", [(VO, H_H), (VO, H_H)], None),
-    "F7": ("Read from the top", [(VO, H_B)], None),
-    "F8": ("Read from here", [(VO, H_A)], None),
-    "F9": ("Volume down", [], VOLUME_DOWN),
-    "F10": ("Volume up", [], VOLUME_UP),
-    "F11": ("Play or pause", [], PLAY_PAUSE),
+SHORTCUTS_BY_PHONE = {
+    # VoiceOver keyboard commands (VO = Control + Option).
+    "iphone": {
+        "F2": ("Previous item", [(VO, H_LEFT)], None),
+        "F3": ("Next item", [(VO, H_RIGHT)], None),
+        "F4": ("Activate, like a double tap", [(VO, H_SPACE)], None),
+        "F5": ("Home screen", [(VO, H_H)], None),
+        "F6": ("App switcher", [(VO, H_H), (VO, H_H)], None),
+        "F7": ("Read from the top", [(VO, H_B)], None),
+        "F8": ("Read from here", [(VO, H_A)], None),
+        "F9": ("Volume down", [], VOLUME_DOWN),
+        "F10": ("Volume up", [], VOLUME_UP),
+        "F11": ("Play or pause", [], PLAY_PAUSE),
+    },
+    # TalkBack default keymap (TalkBack key = Alt), from Google's
+    # "Use TalkBack keyboard shortcuts" page.
+    "android": {
+        "F2": ("Previous item", [(TB, H_LEFT)], None),
+        "F3": ("Next item", [(TB, H_RIGHT)], None),
+        "F4": ("Activate, like a double tap", [(TB, H_ENTER)], None),
+        "F5": ("Home screen", [(TB | L_CTRL, H_H)], None),
+        "F6": ("Recent apps", [(TB | L_CTRL, H_R)], None),
+        "F7": ("Read from the top", [(TB | L_CTRL, H_ENTER)], None),
+        "F8": ("Read from here", [(TB | L_CTRL | L_SHIFT, H_ENTER)], None),
+        "F9": ("Volume down", [], VOLUME_DOWN),
+        "F10": ("Volume up", [], VOLUME_UP),
+        "F11": ("Play or pause", [], PLAY_PAUSE),
+    },
 }
+SHORTCUTS = SHORTCUTS_BY_PHONE["iphone"]
 
-HELP_TEXT = (
-    "Phone keyboard keys. "
-    "Everything you type here goes to your phone. "
-    "Alt is the phone's Option key and the Windows key is its Command key. "
-    "VoiceOver keys are Control plus Alt. Escape goes back. "
+_COMMON_F_KEYS = (
     "F1: this help. "
     "F2: previous item. F3: next item. F4: activate, like a double tap. "
-    "F5: Home screen. F6: app switcher. "
+    "F5: Home screen. F6: {f6}. "
     "F7: read from the top. F8: read from here. "
     "F9: volume down. F10: volume up. F11: play or pause. "
     "F12: leave the phone keyboard."
 )
+HELP_BY_PHONE = {
+    "iphone": (
+        "Phone keyboard keys for iPhone. "
+        "Everything you type here goes to your phone. "
+        "Alt is the phone's Option key and the Windows key is its Command "
+        "key. VoiceOver keys are Control plus Alt. Escape goes back. "
+        + _COMMON_F_KEYS.format(f6="app switcher")),
+    "android": (
+        "Phone keyboard keys for Android. "
+        "Everything you type here goes to your phone. "
+        "The TalkBack key is Alt. Escape goes back. "
+        + _COMMON_F_KEYS.format(f6="recent apps")),
+}
+HELP_TEXT = HELP_BY_PHONE["iphone"]
 
 # ---------------------------------------------------------------------------
 GATT_XML = """
@@ -205,6 +242,7 @@ class PhoneKeyboard:
         self.connected = False
         self.adapter = None
         self.leds = 0
+        self.phone = "iphone"      # which F key commands to send
         self.mods = 0
         self.keys = []             # pressed HID usages, in order
         self.kbd_input = None
@@ -458,7 +496,7 @@ class PhoneKeyboard:
 
     def shortcut(self, name):
         """Run one of SHORTCUTS. Returns False if the phone is not connected."""
-        _spoken, taps, consumer = SHORTCUTS[name]
+        _spoken, taps, consumer = SHORTCUTS_BY_PHONE[self.phone][name]
         if not self.connected:
             return False
         steps = []
@@ -554,6 +592,160 @@ class ScreenMirror:
                     "AirPlay to be allowed in the system settings.", True)
             else:
                 self.on_status(f"Phone screen stopped (code {code}).", True)
+        return False
+
+    def stop(self):
+        if self.proc is None:
+            return
+        self.stopping = True
+        try:
+            # Only the process group this program started itself.
+            os.killpg(self.proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+ANDROID_WINDOW = "Android phone"
+
+
+def adb(*args, timeout=20):
+    """Run adb and return (ok, output text)."""
+    try:
+        r = subprocess.run(["adb", *args], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                           timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    return r.returncode == 0, r.stdout.decode("utf-8", "replace")
+
+
+def adb_devices():
+    """List of (serial, state) for phones adb can see."""
+    ok, out = adb("devices")
+    if not ok:
+        return []
+    found = []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and not line.startswith("*"):
+            found.append((parts[0], parts[1]))
+    return found
+
+
+def wifi_pair(pair_address, code, connect_address):
+    """Wireless debugging (Android 11 and newer). Returns None or a sentence."""
+    ok, out = adb("pair", pair_address, code)
+    if not ok or "success" not in out.lower():
+        return ("Pairing over Wi-Fi did not work. Check the pairing code, "
+                "and the IP address and port from the pairing screen.")
+    ok, out = adb("connect", connect_address)
+    if not ok or "connected" not in out.lower() or "cannot" in out.lower():
+        return ("Paired, but could not connect. Check the IP address and "
+                "port shown on the Wireless debugging screen.")
+    return None
+
+
+class AndroidMirror:
+    """Runs scrcpy: the Android phone's screen in a window here, its sound
+    through this computer, and full control with this keyboard and mouse.
+
+    on_status(text, speak) is called when something changes.
+    """
+
+    def __init__(self, on_status):
+        self.on_status = on_status
+        self.proc = None
+        self.output = []
+        self.stopping = False
+
+    @staticmethod
+    def available():
+        return shutil.which("scrcpy") is not None and \
+            shutil.which("adb") is not None
+
+    @property
+    def running(self):
+        return self.proc is not None
+
+    def pick_device(self):
+        """Returns (serial, None) or (None, sentence saying what to do)."""
+        devices = adb_devices()
+        ready = [s for s, state in devices if state == "device"]
+        if ready:
+            # Prefer a cable: it is faster and does not need Wi-Fi.
+            usb = [s for s in ready if ":" not in s and "._adb" not in s]
+            return (usb or ready)[0], None
+        if any(state == "unauthorized" for _s, state in devices):
+            return None, ("Your phone is asking to allow USB debugging. On "
+                          "the phone, choose Always allow from this "
+                          "computer, then Allow. Then try again.")
+        return None, ("No Android phone found. Connect it with a USB cable "
+                      "with USB debugging on, or use Connect Android over "
+                      "Wi-Fi. The help explains how.")
+
+    def start(self):
+        if self.proc is not None:
+            return None
+        if not self.available():
+            return "The Android screen program scrcpy is not installed."
+        serial, err = self.pick_device()
+        if err:
+            return err
+        self.output = []
+        self.stopping = False
+        # --keyboard=uhid: the phone sees a real keyboard, so TalkBack
+        # keyboard shortcuts work. --shortcut-mod=rsuper: keep Alt and the
+        # Windows key free for the phone (scrcpy's own shortcuts would use
+        # them otherwise).
+        cmd = ["scrcpy", "-s", serial, "--keyboard=uhid",
+               "--shortcut-mod=rsuper", "--window-title", ANDROID_WINDOW]
+        try:
+            self.proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            self.proc = None
+            return f"The Android screen could not start: {e}"
+        GLib.io_add_watch(self.proc.stdout.fileno(),
+                          GLib.IO_IN | GLib.IO_HUP, self._on_output)
+        return None
+
+    def _on_output(self, fd, cond):
+        chunk = b""
+        if cond & GLib.IO_IN:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                chunk = b""
+        if chunk:
+            text = chunk.decode("utf-8", "replace")
+            self.output.append(text)
+            self.output = self.output[-50:]
+            low = text.lower()
+            if "texture:" in low or "renderer:" in low:
+                self.on_status(
+                    "The Android screen is on. Its window is called Android "
+                    "phone. Keys you press in that window go to the phone.",
+                    True)
+            if "audio" in low and ("not supported" in low or
+                                   "android 11" in low):
+                self.on_status("The screen works, but sound from the phone "
+                               "needs Android 11 or newer.", True)
+            return True
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            code = proc.wait()
+            log = "".join(self.output).lower()
+            if self.stopping or code == 0:
+                self.on_status("Android screen is off.", True)
+            elif "unauthorized" in log:
+                self.on_status("Allow USB debugging on your phone, then "
+                               "try again.", True)
+            else:
+                self.on_status("The Android screen stopped. Check that the "
+                               "phone is connected and unlocked, then try "
+                               "again.", True)
         return False
 
     def stop(self):

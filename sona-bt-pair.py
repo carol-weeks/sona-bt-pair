@@ -9,13 +9,16 @@ are marked as trusted, so they can reconnect by themselves later.
 
 It also has a window (sona-bt-pair --window) with two sections:
 "Pair a new device", and "Your phone on this computer", which shows the
-phone screen here and lets this keyboard control the phone (phone_link.py).
+phone screen here and lets this keyboard control the phone, for iPhone and
+Android (phone_link.py).
 
 Test mode (no Bluetooth involved):  sona-bt-pair --test-dialog
 """
+import json
 import os
 import subprocess
 import sys
+import threading
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -407,41 +410,108 @@ def ensure_agent():
                      stderr=subprocess.DEVNULL)
 
 
-PHONE_HELP = """How to use your phone on this computer
+_KEYS_HELP = """Keys in the phone keyboard area:
+Everything you type goes to the phone. {modkeys} Escape goes back.
+F1: hear this list of keys.
+F2: previous item. F3: next item.
+F4: activate, like a double tap.
+F5: Home screen. F6: {f6}.
+F7: read from the top. F8: read from here.
+F9: volume down. F10: volume up. F11: play or pause.
+F12: leave the phone keyboard area.
+"""
+
+PHONE_HELP = {
+    "iphone": """How to use your iPhone on this computer
 
 Phone keyboard: control your phone from this keyboard
 1. Choose "Start phone keyboard".
-2. On your phone, open Settings, then Bluetooth. Under Other Devices, choose "Sona Keyboard".
+2. On your iPhone, open Settings, then Bluetooth. Under Other Devices, choose "Sona Keyboard".
 3. You will hear a code. If your phone shows the same code, press Enter here to say yes, and allow it on your phone too.
 4. Move to the "Phone keyboard" button and press keys. They go to your phone.
 After the first time, the phone connects by itself when you start the phone keyboard.
 
-Keys in the phone keyboard area:
-Everything you type goes to the phone. Alt is the phone's Option key. The Windows key is its Command key. VoiceOver keys are Control plus Alt. Escape goes back.
-F1: hear this list of keys.
-F2: previous item. F3: next item.
-F4: activate, like a double tap.
-F5: Home screen. F6: app switcher.
-F7: read from the top. F8: read from here.
-F9: volume down. F10: volume up. F11: play or pause.
-F12: leave the phone keyboard area.
-
+""" + _KEYS_HELP.format(
+        modkeys="Alt is the phone's Option key. The Windows key is its "
+                "Command key. VoiceOver keys are Control plus Alt.",
+        f6="app switcher") + """
 Phone screen and sound
 1. Choose "Start phone screen and sound". Your phone and this computer must be on the same Wi-Fi.
 2. On your iPhone, open Control Center, choose Screen Mirroring, then choose "Sona Computer".
 3. The phone screen shows in a window here, and the phone sound, including VoiceOver, plays through this computer.
 To stop, choose "Stop phone screen and sound", or stop Screen Mirroring on the phone.
-"""
+""",
+    "android": """How to use your Android phone on this computer
+
+Phone screen, sound and control
+This shows the phone screen in a window called "Android phone", plays the phone sound here (Android 11 and newer), and sends everything you type in that window to the phone.
+
+First time only: turn on USB debugging.
+1. On the phone, open Settings, then About phone. Find Build number and activate it 7 times, until the phone says you are now a developer.
+2. Go back to Settings, then System, then Developer options. Turn on USB debugging. To use Wi-Fi, also turn on Wireless debugging.
+
+With a USB cable:
+1. Connect the phone to this computer.
+2. Choose "Start phone screen, sound and control".
+3. The first time, the phone asks "Allow USB debugging?". Choose "Always allow from this computer", then Allow. Then choose Start again.
+
+Over Wi-Fi (Android 11 and newer). The phone and this computer must be on the same Wi-Fi.
+1. On the phone, in Developer options, open Wireless debugging. Choose "Pair device with pairing code". The phone shows a Wi-Fi pairing code, and an IP address and port.
+2. Here, choose "Connect Android over Wi-Fi". Type that IP address and port, and the pairing code.
+3. The main Wireless debugging screen on the phone shows another IP address and port. Type it in the last box, then choose Connect.
+4. Choose "Start phone screen, sound and control".
+
+In the Android phone window, TalkBack works with its own keys. The TalkBack key is Alt. Alt plus Right arrow: next item. Alt plus Left arrow: previous item. Alt plus Enter: activate. Alt plus Backspace: back. Alt plus Control plus H: Home screen. Press Alt plus Tab to come back to this window.
+
+Phone keyboard over Bluetooth (also works without a cable)
+1. Choose "Start phone keyboard".
+2. On the phone, open Settings, then Connected devices, then Pair new device. Choose "Sona Keyboard".
+3. You will hear a code. If your phone shows the same code, press Enter here to say yes, and pair on your phone too.
+4. Move to the "Phone keyboard" button and press keys. They go to your phone.
+
+""" + _KEYS_HELP.format(modkeys="The TalkBack key is Alt.",
+                        f6="recent apps"),
+}
+
+SETTINGS_FILE = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "sona-bt-pair", "settings.json")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(data):
+    try:
+        os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
+        tmp = SETTINGS_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, SETTINGS_FILE)
+    except OSError:
+        pass
 
 
 class MainWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title="Sona Bluetooth Pairing")
-        self.set_default_size(560, 480)
+        self.set_default_size(560, 520)
         self.set_border_width(12)
+        self.settings = load_settings()
+        self.phone = self.settings.get("phone")
+        if self.phone not in phone_link.PHONES:
+            self.phone = "iphone"
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         self.keyboard = phone_link.PhoneKeyboard(self.bus, self.status)
-        self.mirror = phone_link.ScreenMirror(self.status)
+        self.keyboard.phone = self.phone
+        self.mirror = phone_link.ScreenMirror(self.on_screen_status)
+        self.android = phone_link.AndroidMirror(self.on_screen_status)
         self.connect("destroy", self.on_destroy)
         self.connect("key-press-event", self.on_key, True)
         self.connect("key-release-event", self.on_key, False)
@@ -466,12 +536,21 @@ class MainWindow(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.set_border_width(8)
         phone_frame.add(box)
-        self.screen_button = Gtk.Button.new_with_mnemonic(
-            "Start phone _screen and sound")
-        self.screen_button.get_accessible().set_description(
-            "Lets your iPhone show its screen and play its sound on this "
-            "computer, with Screen Mirroring")
+        self.iphone_radio = Gtk.RadioButton.new_with_mnemonic(
+            None, "My phone is an _iPhone")
+        self.android_radio = Gtk.RadioButton.new_with_mnemonic_from_widget(
+            self.iphone_radio, "My phone is an _Android phone")
+        (self.android_radio if self.phone == "android"
+         else self.iphone_radio).set_active(True)
+        self.iphone_radio.connect("toggled", self.on_phone_type)
+        self.screen_button = Gtk.Button.new_with_mnemonic("x")
         self.screen_button.connect("clicked", self.on_screen)
+        self.wifi_button = Gtk.Button.new_with_mnemonic(
+            "Connect Android over _Wi-Fi")
+        self.wifi_button.get_accessible().set_description(
+            "Pair with the phone's Wireless debugging, so no cable is needed")
+        self.wifi_button.connect("clicked", self.on_wifi)
+        self.wifi_button.set_no_show_all(True)
         self.kbd_button = Gtk.Button.new_with_mnemonic("Start phone _keyboard")
         self.kbd_button.get_accessible().set_description(
             "Makes this computer a Bluetooth keyboard for your phone")
@@ -489,7 +568,8 @@ class MainWindow(Gtk.Window):
         self.status_label = Gtk.Label(xalign=0)
         self.status_label.set_line_wrap(True)
         self.status_label.set_selectable(True)
-        for w in (self.screen_button, self.kbd_button, self.area, help_button,
+        for w in (self.iphone_radio, self.android_radio, self.screen_button,
+                  self.wifi_button, self.kbd_button, self.area, help_button,
                   self.status_label):
             box.pack_start(w, False, False, 0)
         outer.pack_start(phone_frame, True, True, 0)
@@ -498,6 +578,7 @@ class MainWindow(Gtk.Window):
         close.connect("clicked", lambda *_: self.destroy())
         outer.pack_end(close, False, False, 0)
 
+        self.update_phone_widgets()
         self.status("Phone screen and phone keyboard are off.", False)
         self.show_all()
         self.pair_button.grab_focus()
@@ -508,6 +589,28 @@ class MainWindow(Gtk.Window):
         if speak:
             say(text)
 
+    def screen_running(self):
+        return self.mirror.running or self.android.running
+
+    def update_phone_widgets(self):
+        on = self.screen_running()
+        if self.phone == "android":
+            self.screen_button.set_label(
+                ("Stop" if on else "Start")
+                + " phone _screen, sound and control")
+            self.screen_button.get_accessible().set_description(
+                "Shows your Android phone's screen in a window, plays its "
+                "sound here, and lets you control it with this keyboard. "
+                "Uses a USB cable or Wi-Fi.")
+            self.wifi_button.show()
+        else:
+            self.screen_button.set_label(
+                ("Stop" if on else "Start") + " phone _screen and sound")
+            self.screen_button.get_accessible().set_description(
+                "Lets your iPhone show its screen and play its sound on this "
+                "computer, with Screen Mirroring")
+            self.wifi_button.hide()
+
     # ---------- buttons ----------
     def on_pair(self, _btn):
         now = os.path.join(HERE, "sona-bt-pair-now")
@@ -517,19 +620,126 @@ class MainWindow(Gtk.Window):
         else:
             say("The pair now command is missing.")
 
+    def on_phone_type(self, _radio):
+        phone = "iphone" if self.iphone_radio.get_active() else "android"
+        if phone == self.phone:
+            return
+        # The screen programs are different for each phone; stop the old one.
+        self.mirror.stop()
+        self.android.stop()
+        self.phone = phone
+        self.keyboard.phone = phone
+        self.settings["phone"] = phone
+        save_settings(self.settings)
+        self.update_phone_widgets()
+
+    def on_screen_status(self, text, speak):
+        self.status(text, speak)
+        self.update_phone_widgets()
+
     def on_screen(self, _btn):
+        if self.phone == "android":
+            self.on_android_screen()
+            return
         if self.mirror.running:
             self.mirror.stop()
-            self.screen_button.set_label("Start phone _screen and sound")
+            self.update_phone_widgets()
             return
         err = self.mirror.start()
         if err:
             self.status(err, True)
             return
-        self.screen_button.set_label("Stop phone _screen and sound")
+        self.update_phone_widgets()
         self.status("Phone screen and sound are on. On your iPhone, open "
                     "Control Center, choose Screen Mirroring, then Sona "
                     "Computer.", True)
+
+    def on_android_screen(self):
+        if self.android.running:
+            self.android.stop()
+            return
+        self.status("Looking for your Android phone.", True)
+        self.screen_button.set_sensitive(False)
+
+        def work():
+            err = self.android.start()
+
+            def done():
+                self.screen_button.set_sensitive(True)
+                if err:
+                    self.status(err, True)
+                else:
+                    self.status("Starting the Android screen. Unlock your "
+                                "phone if it is locked.", True)
+                self.update_phone_widgets()
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_wifi(self, _btn):
+        d = Gtk.Dialog(title="Connect Android over Wi-Fi", transient_for=self,
+                       modal=True)
+        d.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        d.add_button("C_onnect", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+        area = d.get_content_area()
+        area.set_spacing(6)
+        area.set_border_width(10)
+        intro = Gtk.Label(
+            label="On the phone, open Developer options, then Wireless "
+                  "debugging, then Pair device with pairing code.",
+            xalign=0)
+        intro.set_line_wrap(True)
+        area.pack_start(intro, False, False, 0)
+        entries = []
+        saved = self.settings.get("android_wifi", {})
+        for text, key, hint in (
+                ("_Pairing IP address and port, like 192.168.1.5:37000",
+                 "pair", ""),
+                ("Wi-Fi pairing _code, 6 digits", "code", ""),
+                ("IP address and port from the main _Wireless debugging "
+                 "screen", "connect", saved.get("connect", ""))):
+            label = Gtk.Label(label=text, use_underline=True, xalign=0)
+            label.set_line_wrap(True)
+            entry = Gtk.Entry()
+            entry.set_text(hint)
+            entry.set_activates_default(True)
+            label.set_mnemonic_widget(entry)
+            area.pack_start(label, False, False, 0)
+            area.pack_start(entry, False, False, 0)
+            entries.append(entry)
+        d.show_all()
+        entries[0].grab_focus()
+        say("Connect Android over Wi-Fi. Type the pairing IP address and "
+            "port shown on the phone.")
+        resp = d.run()
+        pair, code, conn = (e.get_text().strip() for e in entries)
+        d.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        if not (pair and code and conn):
+            self.status("Please fill in all three boxes.", True)
+            return
+        self.settings["android_wifi"] = {"connect": conn}
+        save_settings(self.settings)
+        self.status("Pairing with your phone over Wi-Fi.", True)
+        self.wifi_button.set_sensitive(False)
+
+        def work():
+            err = phone_link.wifi_pair(pair, code, conn)
+
+            def done():
+                self.wifi_button.set_sensitive(True)
+                self.status(err or "Your Android phone is connected over "
+                            "Wi-Fi. Now choose Start phone screen, sound and "
+                            "control.", True)
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def on_keyboard(self, _btn):
         if self.keyboard.running:
@@ -557,11 +767,11 @@ class MainWindow(Gtk.Window):
     def on_help(self, _btn):
         d = Gtk.Dialog(title="How to use your phone on this computer",
                        transient_for=self, modal=True)
-        d.set_default_size(520, 520)
+        d.set_default_size(560, 560)
         d.add_button("_Close", Gtk.ResponseType.CLOSE)
         view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD)
         view.set_cursor_visible(True)
-        view.get_buffer().set_text(PHONE_HELP)
+        view.get_buffer().set_text(PHONE_HELP[self.phone])
         view.get_accessible().set_name("Help")
         scroll = Gtk.ScrolledWindow()
         scroll.add(view)
@@ -577,6 +787,7 @@ class MainWindow(Gtk.Window):
             return False
         name = Gdk.keyval_name(event.keyval) or ""
         code = event.hardware_keycode - 8   # X key code -> Linux key code
+        shortcuts = phone_link.SHORTCUTS_BY_PHONE[self.phone]
         if name == "F12":
             if down:
                 self.keyboard.release_all()
@@ -584,12 +795,12 @@ class MainWindow(Gtk.Window):
             return True
         if name == "F1":
             if down:
-                say(phone_link.HELP_TEXT)
+                say(phone_link.HELP_BY_PHONE[self.phone])
             return True
-        if name in phone_link.SHORTCUTS:
+        if name in shortcuts:
             if down:
                 if self.keyboard.shortcut(name):
-                    say(phone_link.SHORTCUTS[name][0])
+                    say(shortcuts[name][0])
                 else:
                     say("The phone is not connected yet.")
             return True
@@ -606,6 +817,7 @@ class MainWindow(Gtk.Window):
     def on_destroy(self, _win):
         self.keyboard.stop()
         self.mirror.stop()
+        self.android.stop()
         Gtk.main_quit()
 
 

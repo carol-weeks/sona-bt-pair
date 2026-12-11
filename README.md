@@ -35,7 +35,27 @@ The "Get ready to pair" button runs `sona-bt-pair-now`. It:
 ### Your phone on this computer
 
 See your phone screen here, hear your phone through this computer, and
-control the phone with this computer's keyboard.
+control the phone with this computer's keyboard. Works with iPhone and
+Android. Choose "My phone is an iPhone" or "My phone is an Android phone"
+first; the app remembers your choice.
+
+#### Android phones
+
+- **Start phone screen, sound and control.** Uses scrcpy. The phone screen
+  shows in a window called "Android phone", the phone sound (including
+  TalkBack) plays here on Android 11 and newer, and everything you type in
+  that window goes to the phone as a real keyboard, so TalkBack's own keys
+  work (the TalkBack key is Alt). Alt+Tab comes back to the app.
+- It needs USB debugging on the phone (Settings, About phone, activate
+  Build number 7 times, then System, Developer options, USB debugging).
+  Connect with a USB cable, or choose **Connect Android over Wi-Fi** and
+  type the pairing address, pairing code and connect address from the
+  phone's Wireless debugging screen (Android 11 and newer).
+- The phone keyboard over Bluetooth works for Android too: on the phone,
+  Settings, Connected devices, Pair new device, Sona Keyboard. The F keys
+  then send TalkBack commands.
+
+#### iPhone
 
 - **Start phone keyboard.** This computer becomes a Bluetooth keyboard
   called "Sona Keyboard". On the phone, open Settings, then Bluetooth,
@@ -49,13 +69,15 @@ control the phone with this computer's keyboard.
   screen shows in a window, and the phone sound, including VoiceOver,
   plays here. The phone and the computer must be on the same Wi-Fi.
 
-Keys in the phone keyboard area:
+Keys in the phone keyboard area (the same F key does the same job on
+both phones; they send VoiceOver or TalkBack commands):
 
 - Alt is the phone's Option key. The Windows key is its Command key.
-- VoiceOver keys are Control plus Alt. Escape goes back.
+- VoiceOver keys are Control plus Alt. The TalkBack key is Alt.
+  Escape goes back.
 - F1: hear the list of keys.
 - F2: previous item. F3: next item. F4: activate, like a double tap.
-- F5: Home screen. F6: app switcher.
+- F5: Home screen. F6: app switcher (iPhone) or recent apps (Android).
 - F7: read from the top. F8: read from here.
 - F9: volume down. F10: volume up. F11: play or pause.
 - F12: leave the phone keyboard area.
